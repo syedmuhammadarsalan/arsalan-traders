@@ -125,7 +125,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
         if token is not None:
-            age = 28800 if token else 0
+            age = data.get('cookieAge',28800) if token else 0
             self.send_header('Set-Cookie', f'__Host-shop={token}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict')
         self.end_headers()
         self.wfile.write(body)

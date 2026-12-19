@@ -1,6 +1,8 @@
 """Private practice operations. Caller holds the transaction-wide shop lock."""
 import datetime
 import hashlib
+import hmac
+import re
 import json
 import os
 import secrets
@@ -9,6 +11,14 @@ import pyotp
 import qrcode
 from cryptography.fernet import Fernet
 import server
+
+TRUST = 30*86400
+
+def pin_proof(token, pin):
+    # Bind proof to both the opaque browser cookie and a server-side secret.
+    key=os.environ['PRACTICE_MFA_KEY'].encode()
+    return hmac.digest(key,('unlock-v1:'+token+':'+pin).encode(),'sha256').hex()
+
 
 IDLE = 1800
 MAX_AGE = 28800
@@ -65,16 +75,37 @@ def dispatch(store,data,token,now,agent=''):
         user=one('select * from users where lower(name)=lower(?)',username)
         name=user['name'] if user else 'Unknown account'
     else:
-        user=one('select u.*,s.expires,s.last_seen from sessions s join users u on u.name=s.username where s.sid=?',sid)
-        if not user or user['expires']<=now or user['last_seen']<=now-IDLE:
-            if user:
-                q('delete from sessions where sid=?',(sid,))
-            return {'auth':'login'},''
+        user=one('select u.*,s.expires,s.last_seen,s.device_id,s.pin_proof,s.trust_until,s.pin_failures,s.idle_seconds from sessions s join users u on u.name=s.username where s.sid=?',sid)
+        if not user:
+            return {'auth':'login'},None
         name=user['name']
-        if action=='logout':
+        trusted=user['trust_until']>now and bool(user['pin_proof'])
+        locked=user['expires']<=now or user['last_seen']<=now-user['idle_seconds']
+        if action=='logout' or (locked and not trusted):
             q('delete from sessions where sid=?',(sid,))
             event(q,name,'Signed out',device)
-            return {},''
+            return {'auth':'login'},''
+        if action=='Lock':
+            q('update sessions set last_seen=0 where sid=?',(sid,))
+            if not trusted:
+                q('delete from sessions where sid=?',(sid,))
+            return {'auth':'pin' if trusted else 'login'},None if trusted else ''
+        if action=='Unlock':
+            if not trusted or not one('select 1 from factors where username=?',name):
+                return {'auth':'login'},''
+            pin=str(data.get('pin',''))
+            if not secrets.compare_digest(user['pin_proof'],pin_proof(token,pin)):
+                attempts=user['pin_failures']+1
+                event(q,name,'Failed PIN unlock',device)
+                if attempts>=5:
+                    q('delete from sessions where sid=?',(sid,))
+                    event(q,name,'Trust removed after failed PINs',device)
+                    return {'auth':'login'},''
+                q('update sessions set pin_failures=?,last_seen=0 where sid=?',(attempts,sid))
+                return {'error':f'Incorrect PIN. {5-attempts} attempts left.'},None
+            return issue_trust(store,sid,name,device,user['device_id'],now,user['trust_until'],user['idle_seconds'],pin,'Unlocked')
+        if locked:
+            return {'auth':'pin'},None
         if action!='status':
             q('update sessions set last_seen=? where sid=?',(now,sid))
     bucket=digest(name.casefold())
@@ -83,7 +114,7 @@ def dispatch(store,data,token,now,agent=''):
         event(q,name,'Failed '+action,device)
         return {'error':'Invalid credentials or code. Check your details or wait for a fresh code.'},None
 
-    if auth or action in ('Begin2FA','Confirm2FA','Disable2FA','Password','Reset','Staff'):
+    if auth or action in ('Begin2FA','Confirm2FA','Disable2FA','Password','Reset','Staff','Trust'):
         q('delete from attempts where stamp<=?',(now-60,))
         if one('select count(*) from attempts where bucket=?',bucket)[0]>=6:
             return {'error':'Please wait one minute before retrying this account.'},None
@@ -106,7 +137,7 @@ def dispatch(store,data,token,now,agent=''):
         return False
 
     if auth:
-        q('delete from sessions where expires<=? or last_seen<=?',(now,now-IDLE))
+        q('delete from sessions where trust_until<=? and (expires<=? or last_seen<=?-idle_seconds)',(now,now,now))
         if action=='recover':
             code=one('select digest from owner_codes where username=? and expires>?',name,now)
             if not user or not code or not secrets.compare_digest(code[0],digest(word(data['code']))) or not verify_factor(True):
@@ -129,12 +160,12 @@ def dispatch(store,data,token,now,agent=''):
     owner=user['role']=='owner'
     who=(name,user['role'])
     if action in ('state','status'):
-        expiry=min(user['expires'],(user['last_seen'] if action=='status' else now)+IDLE)
+        expiry=min(user['expires'],(user['last_seen'] if action=='status' else now)+user['idle_seconds'])
         if action=='status':
             return {'expires':expiry,'user':name},None
-        return dict(server.state(store,who),cloud=True,expires=expiry,mfa=bool(factor)),None
+        return dict(server.state(store,who),cloud=True,expires=expiry,mfa=bool(factor),trustedUntil=user['trust_until'] if trusted else 0,idle=user['idle_seconds']),None
     if action=='Devices':
-        devices=rows('select device_id,device,last_seen,expires,sid from sessions where username=? and expires>? and last_seen>? order by last_seen desc',name,now,now-IDLE)
+        devices=rows('select device_id,device,last_seen,expires,trust_until,sid from sessions where username=? and (trust_until>? or (expires>? and last_seen>?-idle_seconds)) order by last_seen desc',name,now,now,now)
         for d in devices:
             d['current']=d.pop('sid')==sid
         return {'devices':devices},None
@@ -158,9 +189,15 @@ def dispatch(store,data,token,now,agent=''):
         event(q,name,'Backup requested',device)
         return {'records':{t:rows('select * from '+t+' order by id') for t in
                 ['products','parties','batches','docs','lines','moves','sale_returns']}},None
-    if action in ('Begin2FA','Disable2FA','Password','Staff','Reset'):
+    if action in ('Begin2FA','Disable2FA','Password','Staff','Reset','Trust'):
         if not verify_password(user,data.get('current')) or not verify_factor():
             return fail()
+    if action=='Trust':
+        check(factor,'Set up two-step login first')
+        pin=str(data.get('pin',''))
+        idle=int(data.get('idle',900))
+        check(idle in (300,900,1800) and re.fullmatch('[0-9]{6}',pin),'Choose a six-digit PIN and lock time')
+        return issue_trust(store,sid,name,device,user['device_id'],now,now+TRUST,idle,pin,'Trusted browser')
     if action=='Begin2FA':
         check(not factor,'Already enabled')
         secret=pyotp.random_base32()
@@ -242,3 +279,14 @@ def dispatch(store,data,token,now,agent=''):
     if hasattr(store,'db'):
         q('select public.snapshot_records()')
     return {'receipt':receipt},None
+
+
+def issue_trust(store,sid,name,device,device_id,now,until,idle,pin,action):
+    # Rotate the bearer cookie without extending the original trust deadline.
+    q=store.execute
+    token=secrets.token_urlsafe(32)
+    q('delete from sessions where sid=?',(sid,))
+    q('insert into sessions(sid,username,expires,last_seen,device,device_id,pin_proof,trust_until,idle_seconds) values(?,?,?,?,?,?,?,?,?)',
+      (digest(token),name,min(now+MAX_AGE,until),now,device,device_id,pin_proof(token,pin),until,idle))
+    event(q,name,action,device)
+    return {'cookieAge':until-now},token

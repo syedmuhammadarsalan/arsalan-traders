@@ -32,12 +32,21 @@ const practiceMode=typeof document.documentElement!=='undefined' && document.doc
 const privatePractice=!!document.documentElement?.hasAttribute('data-private');
 const secureMode=privatePractice&&document.documentElement.hasAttribute('data-secure');
 let sessionTimer;
+const lockChannel=secureMode&&typeof BroadcastChannel!=='undefined'?new BroadcastChannel('shop-lock'):null;
+if(lockChannel)lockChannel.onmessage=()=>{if(S?.user)location.reload()};
 // Private controls
-function lockScreen(){
+function lockScreen(mode){
+ const pin=secureMode&&(mode==='pin'||(!mode&&S?.trustedUntil>Date.now()/1000));
  clearTimeout(sessionTimer);
  if(privatePractice){activityRows=[];activityFilter={}}
  S={auth:'login'};page='Overview';cart=[];accountKind='';from='';to='';
+ document.body.append($('#notice'));
  modal.close();modal.innerHTML='';$('nav').innerHTML='';
+ if(pin){
+  main.innerHTML='<section class="login"><h1>Shop locked</h1>'+form('Unlock',pinField('pin','Six-digit PIN'),'Unlock')+
+   '<p>'+btn('Forget browser and sign in','logout')+'</p></section>';
+  return;
+ }
  main.innerHTML='<section class="login"><h1>Sign in</h1>'+form('login',credentials()+(secureMode?otpInput():''),'Sign in')+
  '<p>'+btn('Activate account or reset password','recover')+'</p></section>';
 }
@@ -60,7 +69,11 @@ async function api(data){
  }catch{throw Error('Connection lost. Check History and balances before retrying.')}
  if(!x)throw Error('Unexpected response');
  if(x.error)throw Error(x.error);
- if(privatePractice&&x.auth&&data.action!=='state'){lockScreen();throw Error('Sign in again.')}
+ if(privatePractice&&x.auth&&data.action!=='state'){
+  lockScreen(x.auth);
+  if(['Lock','logout'].includes(data.action))return x;
+  throw Error(x.auth==='pin'?'Unlock to continue.':'Sign in again.');
+ }
  if(privatePractice&&x.expires&&S?.user){
   clearTimeout(sessionTimer);
   S.expires=x.expires;
@@ -76,7 +89,7 @@ async function refresh(){
  S=await api({action:'state'});
  if(privatePractice){
   clearTimeout(sessionTimer);
-  if(S.auth)return lockScreen();
+  if(S.auth)return lockScreen(S.auth);
   sessionTimer=setTimeout(lockScreen,Math.max(0,S.expires*1000-Date.now()));
  }
  if(S.auth){
@@ -84,7 +97,7 @@ async function refresh(){
   const label=S.auth==='setup'?'Create owner account':'Sign in';
   main.innerHTML='<section class="login"><h1>'+label+'</h1>'+form(S.auth,credentials(),label)+'</section>';return;
  }
- const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports']:[]),...(secureMode&&S.owner?['Activity logs']:[]),...((secureMode||S.owner&&!practiceMode)?['Settings']:[]),practiceMode?'Reset practice':'Sign out'];
+ const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports']:[]),...(secureMode&&S.owner?['Activity logs']:[]),...((secureMode||S.owner&&!practiceMode)?['Settings']:[]),...(S.trustedUntil?['Lock']:[]),practiceMode?'Reset practice':'Sign out'];
  $('nav').innerHTML=tabs.map(t=>btn(t,'page',t)).join('');
  render();
  if(privatePractice&&page==='Activity logs')await showActivity();
@@ -224,9 +237,15 @@ async function submit(d){
   if(d.password!==d.confirm)throw Error('Passwords differ');
   delete d.confirm;
  }
+ if(secureMode&&d.action==='Trust'){
+  if(d.pin!==d.repeat)throw Error('PINs differ.');
+  delete d.repeat;
+ }
  if(privatePractice&&d.action==='download')return secureBackup(d);
  if(privatePractice&&d.action==='filterLogs'){activityFilter={actor:d.actor,date:d.date};return showActivity()}
  const x=await api(d);
+ if(lockChannel&&['Lock','logout','login','recover','Password','Disable2FA','Trust','Confirm2FA'].includes(d.action))lockChannel.postMessage('refresh');
+ if(secureMode&&x.auth)return;
  if(privatePractice&&x.matrix)return enrollment(x);
  if(privatePractice&&x.rescue){
   S.mfa=true;render();
@@ -257,6 +276,7 @@ document.onclick=async e=>{
  const {a,id}=b.dataset;
  try{
  if(secureMode){
+  if(a==='Lock'||a==='logout')return await submit({action:a});
   if(secureDialog(a))return;
   if(a==='Devices')return await showDevices();
   if(a==='Revoke'){
@@ -277,7 +297,11 @@ document.onclick=async e=>{
   sessionStorage.removeItem(practiceKey);location.reload();return;
  }
  if(a==='accounts'){accountKind=id;page='Accounts';return await refresh()}
- if(a==='page'){accountKind='';if(id==='Sign out')return await submit({action:'logout'});page=id;return await refresh()}
+ if(a==='page'){accountKind='';if(id==='Lock')return await submit({action:'Lock'});
+ if(id==='Sign out'){
+  if(S.trustedUntil&&!confirm('Sign out and remove PIN access? Use Lock to keep it.'))return;
+  return await submit({action:'logout'});
+ }page=id;return await refresh()}
  if(a==='close'){modal.close();modal.innerHTML='';return}
  if(a==='print')return window.print();
  if(a==='receipt')return receipt(id);
@@ -315,7 +339,7 @@ if(privatePractice){
  document.addEventListener('visibilitychange',()=>{
   if(!document.hidden&&S?.expires){
    if(Date.now()>=S.expires*1000)return lockScreen();
-   if(secureMode)api({action:'status'}).then(x=>{if(x.user!==S?.user)location.reload()}).catch(()=>lockScreen());
+   if(secureMode)api({action:'status'}).then(x=>{if(x.user!==S?.user)location.reload()}).catch(()=>{if(S?.user)lockScreen()});
   }
  });
 }

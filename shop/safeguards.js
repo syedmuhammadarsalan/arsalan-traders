@@ -3,12 +3,22 @@ const otpInput=()=>field('otp','Authenticator or recovery code (if enabled)','pa
 const verifyFields=()=>field('current','Your current password','password')+(S.mfa?field('otp','Fresh authenticator code','password'):'');
 const localDate=seconds=>new Date(seconds*1000).toLocaleString('en-PK',{timeZone:'Asia/Karachi'});
 let activityFilter={}, activityRows=[];
+const pinField=(key,label)=>'<label>'+label+'<input required type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" name="'+key+'"></label>';
 function securityPanel(){
- return '<section><h2>Account security</h2><p>Two-step login is '+(S.mfa?'on':'off')+'. Sessions expire after 30 minutes without server activity or 8 hours total.</p><div class="bar">'+
+ return '<section><h2>Account security</h2><p>Two-step login is '+(S.mfa?'on':'off')+'. Locks after '+S.idle/60+' minutes without server activity or 8 hours total.</p>'+
+ (S.trustedUntil?'<p>PIN unlock until '+esc(localDate(S.trustedUntil))+' (Pakistan time). Signing out removes trust.</p>':'')+
+ '<div class="bar">'+(S.mfa?btn(S.trustedUntil?'Change PIN or lock time':'Trust this browser','Trust'):'')+
+ (S.trustedUntil?btn('Lock now','Lock'):'')+
  (S.mfa?btn('Turn off two-step login','Disable2FA'):btn('Set up authenticator','Begin2FA'))+
  btn('Change password','Password')+btn('Signed-in devices','Devices')+'</div></section>';
 }
 function secureDialog(a){
+ if(a==='Trust'){
+  popup('Trust this browser for 30 days','<p>Only use this on your personal phone or laptop. Choose a unique PIN. Five wrong attempts remove trust. Signing out removes it too.</p>'+
+   form('Trust',verifyFields()+pinField('pin','New six-digit PIN')+pinField('repeat','Repeat PIN')+
+    pick('idle','Lock after inactivity',[[300,'5 minutes'],[900,'15 minutes'],[1800,'30 minutes']],S.trustedUntil?S.idle:900),'Trust this browser'));
+  return true;
+ }
  const titles={Begin2FA:'Set up authenticator',Disable2FA:'Turn off two-step login',Password:'Change password'};
  if(titles[a]){
   const extra=a==='Password'?field('password','New password (12–128 characters)','password')+field('confirm','Repeat new password','password'):'';
@@ -19,7 +29,7 @@ function secureDialog(a){
 }
 async function showDevices(){
  const {devices}=await api({action:'Devices'});
- popup('Signed-in devices','<p>Only your sessions. Times shown in Pakistan.</p>'+table('Device|Last active|',devices.map(d=>[esc(d.device),esc(localDate(d.last_seen)),d.current?'This device':btn('Sign out','Revoke',d.device_id)])));
+ popup('Signed-in devices','<p>Only your sessions. Times shown in Pakistan.</p>'+table('Device|Last active|',devices.map(d=>[esc(d.device)+(d.trust_until?' · PIN until '+esc(localDate(d.trust_until)):''),d.last_seen?esc(localDate(d.last_seen)):'Locked',d.current?'This device':btn('Sign out','Revoke',d.device_id)])));
 }
 function enrollment(x){
  popup('Verify your authenticator','<p>Scan this code in your authenticator app, or enter the setup key manually. Keep both private.</p><canvas id="qr" aria-label="Authenticator QR code"></canvas><code class="key">'+esc(x.secret)+'</code>'+

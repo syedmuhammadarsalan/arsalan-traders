@@ -37,6 +37,7 @@ class Protected(unittest.TestCase):
         cls.db.execute(cloud_init.schema())
         cls.db.execute(Path('private.sql').read_text())
         cls.db.execute(Path('security.sql').read_text())
+        cls.db.execute(Path('trusted.sql').read_text())
         cls.db.execute('set role practice_web')
         cls.db.commit()
         env=patch.dict(os.environ,PRACTICE_MFA_KEY=safeguards.Fernet.generate_key().decode())
@@ -117,3 +118,49 @@ class Protected(unittest.TestCase):
         for action in ['Audit','BackupRead','Supplier']:
             with self.assertRaises(ValueError):self.call(action,tok)
         self.assertFalse(self.call('state',tok)[0]['owner'])
+
+    def trusted(self):
+        setup=self.call('Begin2FA',current=self.pw)[0]
+        otp=self.sec.pyotp.TOTP(setup['secret'])
+        self.call('Confirm2FA',otp=otp.at(self.now))
+        self.now+=30
+        kwargs=dict(current=self.pw,pin='048235',idle=300)
+        self.assertIn('error',self.call('Trust',**kwargs)[0])
+        result,self.token=self.call('Trust',otp=otp.at(self.now),**kwargs)
+        self.assertEqual(result['cookieAge'],2592000)
+        return otp
+
+    def test_trust(self):
+        otp=self.trusted()
+        start=self.now
+        old=self.token
+        self.now+=300
+        for action in ['state','Audit','BackupRead','Devices']:
+            self.assertEqual(self.call(action)[0],{'auth':'pin'})
+        self.assertIsNone(self.login()[1])
+        self.assertEqual(self.call('Unlock',token='',pin='048235')[0],{'auth':'login'})
+        result,self.token=self.call('Unlock',pin='048235')
+        self.assertEqual(result['cookieAge'],2591700)
+        self.assertEqual(self.call('state',old)[0],{'auth':'login'})
+        self.assertTrue(self.call('state')[0]['mfa'])
+        self.assertIn('error',self.call('Disable2FA',current=self.pw)[0])
+        self.call('Lock')
+        self.assertEqual(self.call('state')[0],{'auth':'pin'})
+        self.now=start+2592000
+        self.assertEqual(self.call('Unlock',pin='048235')[0],{'auth':'login'})
+
+    def test_pin_limit(self):
+        self.trusted()
+        self.call('Lock')
+        for i in range(4):
+            self.assertIn('error',self.call('Unlock',pin='000000')[0])
+        self.assertEqual(self.call('Unlock',pin='000000')[0],{'auth':'login'})
+        self.assertEqual(self.call('Unlock',pin='048235')[0],{'auth':'login'})
+
+    def test_revoke_trust(self):
+        otp=self.trusted()
+        self.now+=86400
+        other=self.login(otp=otp.at(self.now))[1]
+        target=next(d for d in self.call('Devices',other)[0]['devices'] if not d['current'])
+        self.call('Revoke',other,id=target['device_id'])
+        self.assertEqual(self.call('Unlock',pin='048235')[0],{'auth':'login'})
