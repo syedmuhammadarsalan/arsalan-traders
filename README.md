@@ -1,3 +1,13 @@
+# Arsalan Traders
+
+## Local shop edition
+
+Open [shop setup and recovery instructions](shop/README.md). On Windows, install Python 3.11+ and run **shop/Start.bat**. This single-PC edition includes batch and expiry tracking, checkout, receipts, customer credit, supplier balances, expenses, reports and backups. It uses its own SQLite database. Test with practice data before live use.
+
+## Original C++ prototype
+
+The instructions below apply only to the earlier inventory demo. It has no authentication. Keep it isolated and do not expose it to the internet or use it for live business records.
+
 # Arsalan Traders — Pesticide Inventory Manager
 
 A C++ program (with a real SQLite database) that serves a mobile-friendly
