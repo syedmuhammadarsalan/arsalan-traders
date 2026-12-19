@@ -7,8 +7,21 @@ from pathlib import Path
 TABLES = ['products','parties','batches','docs','lines','moves','sale_returns']
 
 
-def restore(source, destination):
-    data = json.loads(Path(source).read_text(encoding='utf8'))
+def restore(source, destination, passphrase=None):
+    raw = Path(source).read_bytes()
+    if raw.startswith(b'ATBK1'):
+        import hashlib
+        from getpass import getpass
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.exceptions import InvalidTag
+        if passphrase is None:
+            passphrase=getpass('Backup passphrase (hidden): ')
+        key=hashlib.pbkdf2_hmac('sha256',passphrase.encode(),raw[5:21],600000,32)
+        try:
+            raw=AESGCM(key).decrypt(raw[21:33],raw[33:],raw[:5])
+        except InvalidTag:
+            raise ValueError('Wrong passphrase or damaged backup') from None
+    data = json.loads(raw)
     if set(data) != set(TABLES):
         raise ValueError('Unexpected backup format')
     path = Path(destination)

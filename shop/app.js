@@ -30,12 +30,15 @@ function popup(title,html){
 }
 const practiceMode=typeof document.documentElement!=='undefined' && document.documentElement.hasAttribute('data-practice');
 const privatePractice=!!document.documentElement?.hasAttribute('data-private');
+const secureMode=privatePractice&&document.documentElement.hasAttribute('data-secure');
 let sessionTimer;
+// Private controls
 function lockScreen(){
  clearTimeout(sessionTimer);
+ if(privatePractice){activityRows=[];activityFilter={}}
  S={auth:'login'};page='Overview';cart=[];accountKind='';from='';to='';
  modal.close();modal.innerHTML='';$('nav').innerHTML='';
- main.innerHTML='<section class="login"><h1>Sign in</h1>'+form('login',credentials(),'Sign in')+
+ main.innerHTML='<section class="login"><h1>Sign in</h1>'+form('login',credentials()+(secureMode?otpInput():''),'Sign in')+
  '<p>'+btn('Activate account or reset password','recover')+'</p></section>';
 }
 const practiceKey='arsalan.practice.v1';
@@ -57,6 +60,12 @@ async function api(data){
  }catch{throw Error('Connection lost. Check History and balances before retrying.')}
  if(!x)throw Error('Unexpected response');
  if(x.error)throw Error(x.error);
+ if(privatePractice&&x.auth&&data.action!=='state'){lockScreen();throw Error('Sign in again.')}
+ if(privatePractice&&x.expires&&S?.user){
+  clearTimeout(sessionTimer);
+  S.expires=x.expires;
+  sessionTimer=setTimeout(lockScreen,Math.max(0,x.expires*1000-Date.now()));
+ }
  if(practiceMode){
   if(!x.practice)throw Error('Practice mode is unavailable');
   sessionStorage.setItem(practiceKey,JSON.stringify(history));
@@ -75,9 +84,10 @@ async function refresh(){
   const label=S.auth==='setup'?'Create owner account':'Sign in';
   main.innerHTML='<section class="login"><h1>'+label+'</h1>'+form(S.auth,credentials(),label)+'</section>';return;
  }
- const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports',...(practiceMode?[]:['Settings'])]:[]),practiceMode?'Reset practice':'Sign out'];
+ const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports']:[]),...(secureMode&&S.owner?['Activity logs']:[]),...((secureMode||S.owner&&!practiceMode)?['Settings']:[]),practiceMode?'Reset practice':'Sign out'];
  $('nav').innerHTML=tabs.map(t=>btn(t,'page',t)).join('');
  render();
+ if(privatePractice&&page==='Activity logs')await showActivity();
 }
 function inventory(q=''){
  const a=S.products.filter(p=>[p.name,p.brand,p.category,p.barcode].join(' ').toLowerCase().includes(q.toLowerCase()));
@@ -134,7 +144,11 @@ function render(){
   const exp=sum(docs.filter(d=>['Expense','Write-off'].includes(d.kind)),d=>d.total);
   html+=form('range',field('from','From','date',from)+field('to','Through','date',to),'Apply')+'<h2>Trading results</h2>'+cards([['Net sales incl. credit',rs(rev)],['Cost of goods sold',rs(cost)],['Expenses & write-offs',rs(exp)],['Operating profit',rs(rev-cost-exp)]])+'<div class="bar quick">'+btn('Record expense','Expense')+btn('Export report CSV','export','report')+'</div>'+history(docs);
  }
- if(page==='Settings')html+='<section><h2>Staff</h2>'+btn('Create cashier','Staff')+btn('Reset cashier password','Reset')+'<p>'+S.staff.map(x=>esc(x.name)).join(', ')+'</p>'+(privatePractice?'<p>Practice records are saved to a daily snapshot after each change. Owners can also download a private copy.</p>'+btn('Download backup','download'):S.cloud?'<p>Manage online backups through your database provider.</p>':'<h2>Database backups</h2><p>A snapshot is saved on first authenticated use each day. Keep another copy on a separate drive.</p>'+btn('Back up now','Backup'))+'</section>';
+ if(privatePractice&&page==='Activity logs'&&S.owner){
+  html+=form('filterLogs',field('actor','Username','text',activityFilter.actor||'',true)+field('date','Date','date',activityFilter.date||'',true),'Filter')+'<section id="activity">Loading…</section>';
+ }
+ if(secureMode&&page==='Settings')html+=securityPanel();
+ if(page==='Settings'&&S.owner)html+='<section><h2>Staff</h2>'+btn('Create cashier','Staff')+btn('Reset cashier password','Reset')+'<p>'+S.staff.map(x=>esc(x.name)).join(', ')+'</p>'+(privatePractice?'<p>Practice records are saved to a daily snapshot after each change. Owners can also download a private copy.</p>'+btn('Download encrypted backup','download'):S.cloud?'<p>Manage online backups through your database provider.</p>':'<h2>Database backups</h2><p>A snapshot is saved on first authenticated use each day. Keep another copy on a separate drive.</p>'+btn('Back up now','Backup'))+'</section>';
  main.innerHTML=html;
  if(page==='Accounts'){
   accounts();
@@ -201,19 +215,27 @@ function editor(a,id){
  if(['Customer','Supplier'].includes(a))f=field('name','Name')+field('phone','Phone','tel','',true);
  if(['Received','Paid'].includes(a))f=pick('party','Account',people(a==='Paid'?'Supplier':'Customer'))+field('amount','Payment (Rs)','money');
  if(a==='Expense')f=field('note','Description')+field('amount','Amount (Rs)','money');
- if(a==='Staff'||a==='Reset')f=credentials();
+ if(a==='Staff'||a==='Reset')f=credentials()+(secureMode?verifyFields():'');
  if(['Write-off','Supplier return'].includes(a))f=pick('batch','Batch',batches().map(b=>[b.id,lot(b)]))+field('qty','Packs','number')+field('note','Reason')+(a==='Supplier return'?field('refund','Cash refunded (Rs)','money',0):'');
  popup(a==='Purchase'?'Add stock':a,form(a,f,'Save',id));
 }
 async function submit(d){
- if(d.action==='recover'){
+ if(d.action==='recover'||d.action==='Password'){
   if(d.password!==d.confirm)throw Error('Passwords differ');
   delete d.confirm;
  }
+ if(privatePractice&&d.action==='download')return secureBackup(d);
+ if(privatePractice&&d.action==='filterLogs'){activityFilter={actor:d.actor,date:d.date};return showActivity()}
  const x=await api(d);
+ if(privatePractice&&x.matrix)return enrollment(x);
+ if(privatePractice&&x.rescue){
+  S.mfa=true;render();
+  popup('Save this one-time recovery code','<p>Keep this in a password manager. It is shown once. Using it with your password turns off two-step login. Other devices have been signed out.</p><code class="key">'+esc(x.rescue)+'</code>');
+  return;
+ }
  if(privatePractice && (x.auth||x.changed||d.action==='logout')){
   lockScreen();
-  if(x.changed)message('Password saved. Sign in with your new password.');
+  if(x.changed)message('Security updated. Sign in again.');
   return;
  }
  modal.close();
@@ -234,9 +256,19 @@ document.onclick=async e=>{
  const b=e.target.closest('[data-a]');if(!b)return;
  const {a,id}=b.dataset;
  try{
+ if(secureMode){
+  if(secureDialog(a))return;
+  if(a==='Devices')return await showDevices();
+  if(a==='Revoke'){
+   if(confirm('Sign out this device?')){await api({action:a,id});await showDevices()}
+   return;
+  }
+  if(a==='older')return await showActivity(true);
+  if(a==='auditExport')return auditExport();
+ }
  if(a==='recover'&&privatePractice){
   return popup('Set owner password','<p>Use the 15-minute code from your private Neon SQL Editor. Cashiers should contact an owner.</p>'+
-   form('recover',field('name','Username')+field('code','One-time code','password')+
+   form('recover',field('name','Username')+field('code','One-time code','password')+(secureMode?otpInput():'')+
    field('password','New password (12–128 characters)','password')+
    field('confirm','Repeat password','password'),'Set password'));
  }
@@ -246,19 +278,14 @@ document.onclick=async e=>{
  }
  if(a==='accounts'){accountKind=id;page='Accounts';return await refresh()}
  if(a==='page'){accountKind='';if(id==='Sign out')return await submit({action:'logout'});page=id;return await refresh()}
- if(a==='close')return modal.close();
+ if(a==='close'){modal.close();modal.innerHTML='';return}
  if(a==='print')return window.print();
  if(a==='receipt')return receipt(id);
  if(a==='ledger')return popup(find(S.parties,id).name,history(S.docs.filter(d=>d.party==id)));
  if(a==='remove'){cart.splice(+id,1);return render()}
  if(a==='download'&&privatePractice&&S.owner){
-  const current=await api({action:'state'});
-  if(!current.owner)return lockScreen();
-  const records=Object.fromEntries(['products','batches','parties','docs','lines','moves','sale_returns'].map(k=>[k,current[k]]));
-  const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(records)],{type:'application/json'}));
-  link.download='practice-'+current.today+'.json';link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),1000);return;
+  return popup('Encrypted backup','<p>Use a separate passphrase of 16 or more characters. Store it safely. A lost passphrase cannot be recovered.</p>'+
+   form('download',field('phrase','Backup passphrase','password')+field('confirm','Repeat passphrase','password'),'Download'));
  }
  if(a==='export')return exportDocs(id);
  if(a==='Archive'&&!confirm('Change the archive status of this product?'))return;
@@ -283,9 +310,13 @@ document.onsubmit=async e=>{
 };
 if(privatePractice){
  sessionStorage.removeItem(practiceKey);
+ modal.addEventListener('close',()=>{if(!modal.open)modal.innerHTML=''});
  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
  document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&S?.expires&&Date.now()>=S.expires*1000)lockScreen();
+  if(!document.hidden&&S?.expires){
+   if(Date.now()>=S.expires*1000)return lockScreen();
+   if(secureMode)api({action:'status'}).then(x=>{if(x.user!==S?.user)location.reload()}).catch(()=>lockScreen());
+  }
  });
 }
 refresh().catch(e=>message(e.message));

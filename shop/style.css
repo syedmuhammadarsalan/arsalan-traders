@@ -31,3 +31,8 @@ dialog{max-height:90vh;overflow:auto}
  input,select,button{min-height:44px;font-size:16px}
  th,td{padding:11px}
 }
+
+#qr{display:block;width:min(100%,300px);height:auto;margin:12px auto}
+.key{display:block;overflow-wrap:anywhere;padding:12px;background:#eef4ea;margin-bottom:16px}
+dialog form label{min-width:0}
+@media print{#qr,.key{display:none!important}}

@@ -1,0 +1,119 @@
+"""Run with python -m unittest test_safeguards after installing pgserver and requirements."""
+import os
+import json
+import tempfile, socket, subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import secrets
+import uuid
+import importlib.util
+
+@unittest.skipUnless(importlib.util.find_spec('pgserver'), 'Optional local PostgreSQL fixture needs pgserver')
+class Protected(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import pgserver, psycopg, cloud_init, safeguards
+        from api import shop
+        cls.sec=safeguards
+        cls.shop=shop
+        temp=tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        binaries=Path(pgserver.__file__).parent/'pginstall'/'bin'
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port=sock.getsockname()[1]
+        data=Path(temp.name)/'db'
+        pw=secrets.token_hex(24)
+        pwfile=Path(temp.name)/'password'
+        pwfile.write_text(pw)
+        subprocess.run([binaries/'initdb','-D',data,'-U','postgres','-A','scram-sha-256','--pwfile',pwfile],check=True,stdout=subprocess.DEVNULL)
+        cmd=[binaries/'pg_ctl','-D',data]
+        subprocess.run(cmd+['-l',str(Path(temp.name)/'log'),'-o',f"-h 127.0.0.1 -p {port} -k ''",'start'],check=True)
+        cls.addClassCleanup(subprocess.run,cmd+['stop'])
+        cls.db=psycopg.connect(host='127.0.0.1',port=port,user='postgres',dbname='postgres',password=pw,row_factory=shop.row_factory)
+        cls.addClassCleanup(cls.db.close)
+        cls.db.execute('create role practice_web')
+        cls.db.execute(cloud_init.schema())
+        cls.db.execute(Path('private.sql').read_text())
+        cls.db.execute(Path('security.sql').read_text())
+        cls.db.execute('set role practice_web')
+        cls.db.commit()
+        env=patch.dict(os.environ,PRACTICE_MFA_KEY=safeguards.Fernet.generate_key().decode())
+        env.start()
+        cls.addClassCleanup(env.stop)
+
+    def setUp(self):
+        self.addCleanup(self.db.rollback)
+        self.now=1900000000
+        self.pw=secrets.token_hex(14)
+        self.store=self.shop.Store(self.db)
+        self.owner='arsalan'
+        self.token=''
+        for who in ('arsalan','father'):
+            salt=secrets.token_bytes(16)
+            self.db.execute('update users set salt=%s,digest=%s where name=%s',(salt,self.sec.server.password(self.pw,salt),who))
+        self.token=self.login()[1]
+
+    def call(self,action,token=None,**data):
+        data.setdefault('request',str(uuid.uuid4()))
+        with self.db.transaction():
+            return self.sec.dispatch(self.store,dict(data,action=action),self.token if token is None else token,self.now,'Android Chrome')
+
+    def login(self,name='arsalan',otp='',password=None):
+        return self.call('login',token='',name=name,password=password or self.pw,otp=otp)
+
+    def test_factor(self):
+        old=self.login()[1]
+        setup=self.call('Begin2FA',current=self.pw)[0]
+        code=self.sec.pyotp.TOTP(setup['secret'])
+        key=self.call('Confirm2FA',otp=code.at(self.now))[0]['rescue']
+        self.assertEqual(self.call('state',old)[0]['auth'],'login')
+        self.assertIsNone(self.login()[1])
+        self.assertIsNone(self.login(otp=code.at(self.now))[1])
+        self.now+=30
+        second=self.login(otp=code.at(self.now))[1]
+        self.assertTrue(second)
+        recovered=self.login(otp=key)[1]
+        self.assertTrue(recovered)
+        self.assertFalse(self.call('state',recovered)[0]['mfa'])
+        self.assertEqual(self.call('state',second)[0]['auth'],'login')
+        log=json.dumps(self.call('Audit',recovered)[0])
+        for secret in (self.pw,key,setup['secret'],second):
+            self.assertNotIn(secret,log)
+
+    def test_throttle_device_expiry(self):
+        for i in range(6):self.login(password='invalid')
+        self.assertIn('wait',self.login()[0]['error'])
+        self.assertTrue(self.login('father')[1])
+        self.now+=61
+        other=self.login()[1]
+        devices=self.call('Devices')[0]['devices']
+        target=next(x for x in devices if not x['current'])
+        self.assertNotIn('sid',target)
+        self.call('Revoke',id=target['device_id'])
+        self.assertEqual(self.call('state',other)[0]['auth'],'login')
+        self.now+=1800
+        self.assertEqual(self.call('state')[0]['auth'],'login')
+
+    def test_sales(self):
+        self.call('Product',name='Pack',brand='',category='demo',pack='Unit',price=500,barcode='',low=2)
+        product=self.call('state')[0]['products'][0]['id']
+        self.call('Opening stock',product=product,lot='L',qty=3,cost=350,note='',expiry='2099-01-01')
+        batch=self.call('state')[0]['batches'][0]['id']
+        sale=dict(request='once',items=[dict(batch=batch,qty=2,price=50000)],discount=0,paid=1000)
+        first=self.call('Sale',**sale)[0]
+        self.assertEqual(first['receipt'],self.call('Sale',**sale)[0]['receipt'])
+        with self.assertRaises(ValueError): self.call('Sale',**dict(sale,paid=300))
+        with self.assertRaises(ValueError): self.call('Sale',**dict(sale,request='twice'))
+        self.assertEqual(self.call('BackupRead')[0]['records']['batches'][0]['qty'],1)
+        self.assertEqual(len([r for r in self.call('Audit',actor='arsalan')[0]['events'] if r['event']=='Sale']),1)
+        for p in ['UPDATE','DELETE']:
+            self.assertFalse(self.db.execute("select has_table_privilege(current_user,'audit_log',%s)",(p,)).fetchone()[0])
+
+    def test_cashier(self):
+        self.call('Staff',name='cashier',password=self.pw,current=self.pw)
+        tok=self.login('cashier')[1]
+        for action in ['Audit','BackupRead','Supplier']:
+            with self.assertRaises(ValueError):self.call(action,tok)
+        self.assertFalse(self.call('state',tok)[0]['owner'])

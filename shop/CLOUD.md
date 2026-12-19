@@ -33,8 +33,8 @@ Sessions expire after eight hours. Sign out on shared devices. Six failed sign-i
 
 ## Backups and recovery
 
-The practice app updates the current Pakistan day's snapshot in archive.daily after each successful business change. It prunes snapshots older than 30 calendar days on the next write. The archive shares the same database and omits accounts and authentication data. For independent copies use Settings > Download backup and store the JSON on an encrypted drive. Use only a trusted export. From shop/ run
-`py -3 recover_records.py practice-YYYY-MM-DD.json review.sqlite`
+The practice app updates the current Pakistan day's snapshot in archive.daily after each successful business change. It prunes snapshots older than 30 calendar days on the next write. The archive shares the same database and omits accounts and authentication data. For independent copies use Settings > Download encrypted backup and store the .atbk file on an encrypted drive. Use only a trusted export. From shop/ run
+`py -3 recover_records.py practice-YYYY-MM-DD.atbk review.sqlite`
 with your real filename. This restores records into a new offline SQLite file for review, with disabled placeholder staff. It refuses to overwrite files. Compare stock, totals, account balances and last invoices before any migration. Do not replace the live database with the offline file.
 
 For a historical snapshot use Neon SQL Editor as database administrator and run
@@ -42,3 +42,15 @@ For a historical snapshot use Neon SQL Editor as database administrator and run
 then `SELECT records FROM archive.daily WHERE day=DATE 'YYYY-MM-DD';` using the desired day. Save only the JSON object inside the records cell as a private JSON file and run the same recovery command. Provider-level recovery is separate. Never restore old sessions or activation codes into a live app.
 
 For a new isolated installation create an empty database, apply the PostgreSQL schema returned by cloud_init.schema(), create a dedicated unprivileged practice_web login privately, then apply private.sql once as database administrator. The command-line cloud_init owner creation is for the separate original setup. Never run both owner setup methods together.
+
+## Device copies and account controls
+
+On the private build, add the website to the phone home screen from the browser menu. It still needs the internet. No records or passwords are cached by a service worker. Use Settings > Download encrypted backup and choose a separate passphrase of 16 or more characters. Keep it separately in a password manager. Without the passphrase the encrypted file cannot be restored. Keep an additional copy off the device. Install the dependencies with `py -3 -m pip install -r requirements.txt` for encrypted recovery. The review database created by recover_records.py is unencrypted. Protect it separately.
+
+The optional account controls require security.sql applied to the **practice database only** after permission, a sensitive production PRACTICE_MFA_KEY generated with Fernet.generate_key(), and SECURITY_V2=1 in both the build and runtime. Never publish the key or regenerate it while factors are enrolled. Never revert to an older authentication build once an account enrolls. Recheck the database role's privileges after migrations.
+
+When enabled, Settings lets each user review and end their own device sessions, change password and pair an authenticator. Keep the single-use recovery code separate. Using it instead of an authenticator code with the correct password disables two-step login and signs out other sessions. Re-enroll afterward. Password recovery for an enrolled owner needs the Neon code plus an authenticator or recovery code. The inactivity limit is 30 minutes since the last server action. Six failures within a minute pause attempts for that account. The overall session limit is eight hours.
+
+Owners see Activity logs, filter by exact account and date, and export displayed rows. Earlier activity is not reconstructed. The app role cannot update or delete log entries. A database administrator retains control. Backup downloads include business records only. Retry the same form when the result is uncertain, or check History before creating another bill. New forms have new IDs.
+
+Run `python scan_secrets.py` from the repository root with the shop/ script path or from shop/ to scan tracked files. The deployment build also scans recognized credential formats. This is a pattern check, not a complete audit. Run the isolated PostgreSQL suite with `python -m pip install pgserver` and `python -m unittest test_safeguards` from shop/ on Linux.

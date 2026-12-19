@@ -1,7 +1,7 @@
 {
   "buildCommand": "python3 build.py",
   "outputDirectory": "public",
-  "functions": {"api/shop.py": {"includeFiles": "{server.py,learning.py,schema.sql}"}},
+  "functions": {"api/shop.py": {"includeFiles": "{server.py,safeguards.py,learning.py,schema.sql}"}},
   "headers": [{"source": "/(.*)", "headers": [
     {"key":"Content-Security-Policy","value":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},
     {"key":"X-Robots-Tag","value":"noindex, nofollow"},

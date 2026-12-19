@@ -102,13 +102,16 @@ def dispatch(store, data, token, now):
     return {'receipt': receipt}, None
 
 
-def run(data, token):
+def run(data, token, agent=""):
     import psycopg
     try:
         with connect() as db:
             # Serialize this single shop's operations across function instances.
             db.execute("set local statement_timeout = '10s'")
             db.execute('select pg_advisory_xact_lock(812750)')
+            if os.getenv('PRIVATE_PRACTICE') == '1' and os.getenv('SECURITY_V2') == '1':
+                import safeguards
+                return safeguards.dispatch(Store(db),data,token,int(time.time()),agent)
             return dispatch(Store(db), data, token, int(time.time()))
     except psycopg.IntegrityError:
         return {'error': 'Duplicate or invalid record. Check History.'}, None
@@ -148,7 +151,7 @@ class handler(BaseHTTPRequestHandler):
             if os.getenv('PRIVATE_PRACTICE') != '1' and data.get('action')=='recover':
                 return self.reply({'error':'Unavailable'},status=400)
             sid = SimpleCookie(self.headers.get('Cookie', '')).get('__Host-shop')
-            result, token = run(data, sid.value if sid else '')
+            result, token = run(data, sid.value if sid else '',self.headers.get('User-Agent',''))
         except (ValueError, TypeError, KeyError, DecimalException, OverflowError):
             return self.reply({'error': 'Check your entries and account permissions.'}, status=400)
         except Exception as exc:
