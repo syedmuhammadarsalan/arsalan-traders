@@ -95,6 +95,8 @@ def state(c,who):
         s['docs']=[d for d in s['docs'] if d['party'] is None or d['party'] in ids]
         visible={d['id'] for d in s['docs']}
         s['moves']=[m for m in s['moves'] if m['doc'] in visible]
+        s['lines']=[l for l in s['lines'] if l['doc'] in visible]
+        for b in s['batches']: b.pop('supplier',None)
     return s
 
 def save(c,who,d):

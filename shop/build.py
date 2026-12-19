@@ -11,7 +11,10 @@ for name in ('index.html', 'style.css', 'app.js'):
         assert data.count("fetch('/api',") == 1
         data = data.replace("fetch('/api',", "fetch('/api/shop',")
     if name == 'index.html':
-        if os.getenv('ARSALAN_LEARNING') == '1':
+        if os.getenv('PRIVATE_PRACTICE') == '1':
+            data = data.replace('<html ', '<html data-private ').replace('Traders</b>', 'Traders · Private practice</b>')
+            data = data.replace('<main>', '<aside>Learning only · Fictional entries are saved and shared between accounts.</aside><main>')
+        elif os.getenv('ARSALAN_LEARNING') == '1':
             data = data.replace('<html ', '<html data-practice ').replace('Traders</b>', 'Traders · Practice</b>')
             data = data.replace('<main>', '<aside>Learning demo · Use fictional data only. Entries last for this tab. Reset anytime.</aside><main>')
         else:

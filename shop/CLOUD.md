@@ -22,3 +22,23 @@ Before live use, verify provider backups and a restore to a separate database, c
 For a non-commercial exercise, import this repository with root directory `shop`, framework Other and the environment variable `ARSALAN_LEARNING=1` at build time and runtime. Do not supply DATABASE_URL, the shop's activation code or real records. Keep the production shop separate. Verify the Practice banner and sample stock before testing.
 
 Each request sends the current tab's practice history to the Python function. It replays up to 50 actions in a new in-memory SQLite database, then discards that database. Dates are recalculated on replay. Reset practice clears the tab history. New independent sessions do not share inventory, sign-ins or financial records. This edition cannot run the actual business.
+
+## Private learning deployment
+
+The current Vercel project uses PRIVATE_PRACTICE=1, APP_ORIGIN (the exact HTTPS origin) and a production-only sensitive DATABASE_URL for a separate practice database. This overrides ARSALAN_LEARNING. Use fictional entries only. No secrets belong in the repo, browser, screenshots or chat. Only deploy reviewed code because production builds may read production variables.
+
+The two owner accounts start disabled. Sign in to the practice project's Neon SQL Editor as database administrator. Run `SELECT public.issue_code('arsalan');` or `SELECT public.issue_code('father');` separately when the corresponding owner is ready. A new code replaces the previous code for that account. Give it privately to that person. On the site choose **Activate account or reset password** and enter the username, code and a unique password. Each code expires after 15 minutes and works once. The same steps recover a forgotten owner password and revoke existing sessions. Protect admin access to Neon and Vercel with MFA. Neither site owner needs to share passwords. An owner can add or reset cashiers in Settings.
+
+Sessions expire after eight hours. Sign out on shared devices. Six failed sign-in or recovery attempts in one minute pause sign-in for the whole practice app until the oldest expires. Sessions and code hashes stay server-side. This is a single, shared practice ledger.
+
+## Backups and recovery
+
+The practice app updates the current Pakistan day's snapshot in archive.daily after each successful business change. It prunes snapshots older than 30 calendar days on the next write. The archive shares the same database and omits accounts and authentication data. For independent copies use Settings > Download backup and store the JSON on an encrypted drive. Use only a trusted export. From shop/ run
+`py -3 recover_records.py practice-YYYY-MM-DD.json review.sqlite`
+with your real filename. This restores records into a new offline SQLite file for review, with disabled placeholder staff. It refuses to overwrite files. Compare stock, totals, account balances and last invoices before any migration. Do not replace the live database with the offline file.
+
+For a historical snapshot use Neon SQL Editor as database administrator and run
+`SELECT day,saved FROM archive.daily ORDER BY day DESC;`
+then `SELECT records FROM archive.daily WHERE day=DATE 'YYYY-MM-DD';` using the desired day. Save only the JSON object inside the records cell as a private JSON file and run the same recovery command. Provider-level recovery is separate. Never restore old sessions or activation codes into a live app.
+
+For a new isolated installation create an empty database, apply the PostgreSQL schema returned by cloud_init.schema(), create a dedicated unprivileged practice_web login privately, then apply private.sql once as database administrator. The command-line cloud_init owner creation is for the separate original setup. Never run both owner setup methods together.

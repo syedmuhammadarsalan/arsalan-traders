@@ -42,8 +42,9 @@ class Store:
 
 def connect():
     import psycopg
+    import certifi
     db = psycopg.connect(os.environ['DATABASE_URL'], sslmode='verify-full',
-                         sslrootcert='system', connect_timeout=8, row_factory=row_factory)
+                         sslrootcert=certifi.where(), connect_timeout=8, row_factory=row_factory)
     return db
 
 
@@ -58,15 +59,27 @@ def dispatch(store, data, token, now):
     if action == 'logout':
         q('delete from sessions where sid=?', (key,))
         return {}, ''
-    if action == 'login':
+    if action in ('login','recover'):
         q('delete from attempts where stamp<=?', (now-60,))
         q('delete from sessions where expires<=?', (now,))
         if q('select count(*) from attempts').fetchone()[0] >= 6:
             return {'error': 'Wait one minute before retrying'}, None
         user = q('select * from users where lower(name)=lower(?)',
                  (server.word(data['name']),)).fetchone()
-        digest = server.password(data['password'], user['salt'] if user else bytes(16))
-        if not user or not secrets.compare_digest(digest, user['digest']):
+        if action == 'recover':
+            code = q('select digest from owner_codes where username=? and expires>?',
+                     (user['name'] if user else '', now)).fetchone()
+            if not code or not secrets.compare_digest(code[0], session_key(server.word(data['code']))):
+                q('insert into attempts(stamp) values(?)', (now,))
+                return {'error': 'Invalid or expired code'}, None
+            salt = secrets.token_bytes(16)
+            q('update users set salt=?,digest=? where name=?',
+              (salt, server.password(data['password'], salt), user['name']))
+            q('delete from owner_codes where username=?', (user['name'],))
+            q('delete from sessions where username=?', (user['name'],))
+            return {'changed': True}, ''
+        digest = server.password(data['password'], user['salt'] if user and user['salt'] else bytes(16))
+        if not user or not user['digest'] or not secrets.compare_digest(digest, user['digest']):
             q('insert into attempts(stamp) values(?)', (now,))
             return {'error': 'Invalid credentials'}, None
         q('delete from sessions where sid=?', (key,))
@@ -79,8 +92,11 @@ def dispatch(store, data, token, now):
     if not who:
         return {'auth': 'login'}, ''
     if action == 'state':
-        return dict(server.state(store, who), cloud=True), None
+        expiry = q('select expires from sessions where sid=?', (key,)).fetchone()[0]
+        return dict(server.state(store, who), cloud=True, expires=expiry), None
     receipt = server.save(store, who, data)
+    if os.getenv('PRIVATE_PRACTICE') == '1' and action not in ('Reset', 'Staff'):
+        q('select public.snapshot_records()')
     if action == 'Reset':
         q('delete from sessions where username=?', (server.word(data['name']),))
     return {'receipt': receipt}, None
@@ -112,25 +128,36 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        learning = os.getenv('ARSALAN_LEARNING') == '1'
+        learning = os.getenv('ARSALAN_LEARNING') == '1' and os.getenv('PRIVATE_PRACTICE') != '1'
         origin = ('https://' + self.headers.get('Host', '')) if learning else os.getenv('APP_ORIGIN', '')
-        if (not origin.startswith('https://') or self.headers.get('Origin') != origin
+        if (not origin.startswith('https://') or origin != 'https://' + self.headers.get('Host','') or self.headers.get('Origin') != origin
                 or self.headers.get('Content-Type') != 'application/json'):
             return self.reply({'error': 'Check the configured shop address.'}, status=403)
         try:
             length = int(self.headers.get('Content-Length', '0'))
             server.check(0 < length < 100000, 'Invalid request size')
             data = json.loads(self.rfile.read(length))
+            if not isinstance(data,dict) or not (learning or isinstance(data.get('action'),str)):
+                return self.reply({'error':'Invalid request'}, status=400)
             if learning:
                 from learning import practice
                 try:
                     return self.reply(practice(data))
                 except ValueError as exc:
                     return self.reply({'error': str(exc)}, status=400)
+            if os.getenv('PRIVATE_PRACTICE') != '1' and data.get('action')=='recover':
+                return self.reply({'error':'Unavailable'},status=400)
             sid = SimpleCookie(self.headers.get('Cookie', '')).get('__Host-shop')
             result, token = run(data, sid.value if sid else '')
         except (ValueError, TypeError, KeyError, DecimalException, OverflowError):
             return self.reply({'error': 'Check your entries and account permissions.'}, status=400)
-        except Exception:
+        except Exception as exc:
+            # Never log the connection string, submitted values or driver message.
+            tags = ('certificate verify failed','password authentication failed',
+                    'could not translate','timeout','permission denied','not found',
+                    'could not load','invalid connection','not supported','refused',
+                    'does not exist','ssl error','connection is bad')
+            reason = next((tag for tag in tags if tag in str(exc).lower()), 'unknown')
+            print('Service error',type(exc).__name__,getattr(exc,'sqlstate',None),reason,flush=True)
             return self.reply({'error': 'Service unavailable. Check History before retrying.'}, status=503)
         self.reply(result, token)
