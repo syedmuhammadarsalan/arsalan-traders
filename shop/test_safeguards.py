@@ -31,6 +31,7 @@ class Protected(unittest.TestCase):
         cmd=[binaries/'pg_ctl','-D',data]
         subprocess.run(cmd+['-l',str(Path(temp.name)/'log'),'-o',f"-h 127.0.0.1 -p {port} -k ''",'start'],check=True)
         cls.addClassCleanup(subprocess.run,cmd+['stop'])
+        cls.connection_args=dict(host='127.0.0.1',port=port,user='postgres',dbname='postgres',password=pw)
         cls.db=psycopg.connect(host='127.0.0.1',port=port,user='postgres',dbname='postgres',password=pw,row_factory=shop.row_factory)
         cls.addClassCleanup(cls.db.close)
         cls.db.execute('create role practice_web')
@@ -164,3 +165,71 @@ class Protected(unittest.TestCase):
         target=next(d for d in self.call('Devices',other)[0]['devices'] if not d['current'])
         self.call('Revoke',other,id=target['device_id'])
         self.assertEqual(self.call('Unlock',pin='048235')[0],{'auth':'login'})
+
+    def test_resolve_lost_response(self):
+        key=str(uuid.uuid4())
+        payload=dict(request=key,name='Test',brand='',category='demo',pack='Unit',price=500,barcode='',low=2)
+        self.call('Product',**payload)
+        self.assertTrue(self.call('Resolve',request=key)[0]['saved'])
+        other=self.login('father')[1]
+        with self.assertRaises(ValueError):self.call('Resolve',other,request=key)
+        payload['request']=str(uuid.uuid4())
+        for _ in range(2):
+            self.assertFalse(self.call('Resolve',request=payload['request'])[0]['saved'])
+        with self.assertRaises(ValueError):self.call('Product',**dict(payload,name='Delayed'))
+        self.assertEqual(len(self.call('state')[0]['products']),1)
+
+    def test_last_pack_race_and_restore(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        import psycopg, sqlite3
+        from recover_records import restore
+        # Separate schema in the disposable local cluster for committed writes.
+        self.db.rollback()
+        with self.db.transaction():
+            self.db.execute('reset role')
+            self.db.execute('create schema race')
+            self.db.execute('set search_path to race')
+            import cloud_init
+            self.db.execute(cloud_init.schema())
+            self.db.execute("insert into users(name,role) values('one','owner'),('two','owner')")
+            self.db.execute(Path('security.sql').read_text())
+            self.db.execute(Path('trusted.sql').read_text().replace('public.sessions','race.sessions'))
+            self.db.execute("insert into products(name,price,pack) values('Test',50000,'Pack')")
+            self.db.execute("insert into batches(product,lot,expiry,qty,cost) values(1,'Test','2099-01-01',1,30000)")
+            for name in ('one','two'):
+                self.db.execute("insert into sessions(sid,username,expires,last_seen) values(%s,%s,%s,%s)",(self.sec.digest(name),name,self.now+3600,self.now))
+        try:
+            barrier=Barrier(2)
+            def attempt(name):
+                with psycopg.connect(**self.connection_args,row_factory=self.shop.row_factory) as db:
+                    db.execute('set search_path to race')
+                    barrier.wait(timeout=5)
+                    try:
+                        with db.transaction():
+                            db.execute('select pg_advisory_xact_lock(812750)')
+                            sale=dict(action='Sale',request=str(uuid.uuid4()),items=[dict(batch=1,qty=1,price=50000)],paid=500,discount=0)
+                            return self.sec.dispatch(self.shop.Store(db),sale,name,self.now)[0]['receipt']
+                    except ValueError as e:
+                        self.assertIn('Insufficient stock',str(e))
+                        return None
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(list(pool.map(attempt,['one','two'])).count(None),1)
+            records=self.call('BackupRead','one')[0]['records']
+            with tempfile.TemporaryDirectory() as d:
+                source=Path(d)/'copy.json'
+                source.write_text(json.dumps(records))
+                dest=Path(d)/'review.sqlite'
+                restore(source,dest)
+                db=sqlite3.connect(dest)
+                try:
+                    self.assertEqual(db.execute('select qty from batches').fetchone()[0],0)
+                    self.assertEqual(db.execute('select count(*),sum(total),sum(paid) from docs').fetchone(),(1,50000,50000))
+                    self.assertEqual(db.execute('select sum(delta) from moves').fetchone()[0],-1)
+                finally:db.close()
+        finally:
+            self.db.rollback()
+            self.db.execute('reset search_path')
+            self.db.execute('drop schema race cascade')
+            self.db.execute('set role practice_web')
+            self.db.commit()

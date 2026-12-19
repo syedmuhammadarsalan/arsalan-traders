@@ -6,7 +6,7 @@ const document={querySelector:s=>{
  return nodes.get(s);
 },querySelectorAll:()=>[],body:{append(){}}};
 const ctx=vm.createContext({document,console});
-vm.runInContext(fs.readFileSync(__dirname+'/app.js','utf8').replace(/refresh\(\)\.catch\(e=>message\(e.message\)\);\s*$/,''),ctx);
+vm.runInContext(fs.readFileSync(__dirname+'/app.js','utf8').split('refresh().catch(e=>{')[0],ctx);
 vm.runInContext(`
 S={owner:true,user:'owner',today:'2026-12-19',soon:'2027-03-19',staff:[],
 products:[{id:1,name:'Test',brand:'Brand',category:'Type',barcode:'123',pack:'1L',price:50000,low:3,archived:0}],

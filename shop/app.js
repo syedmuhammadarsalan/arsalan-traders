@@ -38,6 +38,7 @@ if(lockChannel)lockChannel.onmessage=()=>{if(S?.user)location.reload()};
 function lockScreen(mode){
  const pin=secureMode&&(mode==='pin'||(!mode&&S?.trustedUntil>Date.now()/1000));
  clearTimeout(sessionTimer);
+ if(secureMode)showNetwork(false);
  if(privatePractice){activityRows=[];activityFilter={}}
  S={auth:'login'};page='Overview';cart=[];accountKind='';from='';to='';
  document.body.append($('#notice'));
@@ -64,11 +65,12 @@ async function api(data){
  if(typeof navigator!=='undefined' && navigator.onLine===false)throw Error('Offline. Nothing sent. Reconnect before saving.');
  let x;
  try{
- const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const r=await fetch('/api',{signal:typeof AbortSignal!=='undefined'&&AbortSignal.timeout?AbortSignal.timeout(30000):undefined,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  x=await r.json();
+ if(x&&x.error&&r.status===400)x.rejected=true;
  }catch{throw Error('Connection lost. Check History and balances before retrying.')}
  if(!x)throw Error('Unexpected response');
- if(x.error)throw Error(x.error);
+ if(x.error)throw Object.assign(Error(x.error),{rejected:x.rejected===true});
  if(privatePractice&&x.auth&&data.action!=='state'){
   lockScreen(x.auth);
   if(['Lock','logout'].includes(data.action))return x;
@@ -100,6 +102,7 @@ async function refresh(){
  const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports']:[]),...(secureMode&&S.owner?['Activity logs']:[]),...((secureMode||S.owner&&!practiceMode)?['Settings']:[]),...(S.trustedUntil?['Lock']:[]),practiceMode?'Reset practice':'Sign out'];
  $('nav').innerHTML=tabs.map(t=>btn(t,'page',t)).join('');
  render();
+ if(secureMode){showNetwork();queueCopy(S)}
  if(privatePractice&&page==='Activity logs')await showActivity();
 }
 function inventory(q=''){
@@ -162,7 +165,9 @@ function render(){
  }
  if(secureMode&&page==='Settings')html+=securityPanel();
  if(page==='Settings'&&S.owner)html+='<section><h2>Staff</h2>'+btn('Create cashier','Staff')+btn('Reset cashier password','Reset')+'<p>'+S.staff.map(x=>esc(x.name)).join(', ')+'</p>'+(privatePractice?'<p>Practice records are saved to a daily snapshot after each change. Owners can also download a private copy.</p>'+btn('Download encrypted backup','download'):S.cloud?'<p>Manage online backups through your database provider.</p>':'<h2>Database backups</h2><p>A snapshot is saved on first authenticated use each day. Keep another copy on a separate drive.</p>'+btn('Back up now','Backup'))+'</section>';
+ if(secureMode&&page==='Settings'&&S.owner)html+='<section id="deviceBackup">Checking device storage…</section>';
  main.innerHTML=html;
+ if(secureMode&&page==='Settings'&&S.owner)updateBackupPanel();
  if(page==='Accounts'){
   accounts();
   $('#accountSearch').oninput=e=>accounts(e.target.value);
@@ -237,12 +242,18 @@ async function submit(d){
   if(d.password!==d.confirm)throw Error('Passwords differ');
   delete d.confirm;
  }
+ if(secureMode&&d.action==='StartCopies')return startCopies(d);
  if(secureMode&&d.action==='Trust'){
   if(d.pin!==d.repeat)throw Error('PINs differ.');
   delete d.repeat;
  }
  if(privatePractice&&d.action==='download')return secureBackup(d);
  if(privatePractice&&d.action==='filterLogs'){activityFilter={actor:d.actor,date:d.date};return showActivity()}
+ if(secureMode&&recordActions.has(d.action)){
+  const saved=await saveRecord(d);
+  if(saved.receipt)receipt(saved.receipt);else message('Saved');
+  return;
+ }
  const x=await api(d);
  if(lockChannel&&['Lock','logout','login','recover','Password','Disable2FA','Trust','Confirm2FA'].includes(d.action))lockChannel.postMessage('refresh');
  if(secureMode&&x.auth)return;
@@ -276,6 +287,8 @@ document.onclick=async e=>{
  const {a,id}=b.dataset;
  try{
  if(secureMode){
+  if(['ViewCopies','GetCopy','StopCopies','StartCopies'].includes(a))return await copyAction(a,id);
+  if(a==='Resolve')return await resolveRecord();
   if(a==='Lock'||a==='logout')return await submit({action:a});
   if(secureDialog(a))return;
   if(a==='Devices')return await showDevices();
@@ -313,7 +326,7 @@ document.onclick=async e=>{
  }
  if(a==='export')return exportDocs(id);
  if(a==='Archive'&&!confirm('Change the archive status of this product?'))return;
- if(a==='Archive'||a==='Backup')return await submit({action:a,id});
+ if(a==='Archive'||a==='Backup')return await submit({action:a,id,request:crypto.randomUUID()});
  editor(a,id);
  }catch(err){message(err.message)}
 };
@@ -343,4 +356,13 @@ if(privatePractice){
   }
  });
 }
-refresh().catch(e=>message(e.message));
+if(secureMode){
+ window.addEventListener('offline',()=>showNetwork());
+ window.addEventListener('online',()=>{showNetwork();if(!S)location.reload()});
+ window.addEventListener('storage',()=>showNetwork());
+ showNetwork();
+}
+refresh().catch(e=>{
+ if(secureMode&&!S)main.innerHTML='<section><h1>Could not load records</h1>'+btn('Download saved copies','ViewCopies')+'</section>';
+ message(e.message);
+});

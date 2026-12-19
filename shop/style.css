@@ -36,3 +36,6 @@ dialog{max-height:90vh;overflow:auto}
 .key{display:block;overflow-wrap:anywhere;padding:12px;background:#eef4ea;margin-bottom:16px}
 dialog form label{min-width:0}
 @media print{#qr,.key{display:none!important}}
+#connection:not(:empty){padding:12px 5%;background:#fff1c9;color:#583c05;font-weight:600}
+#connection button{margin-left:8px}
+@media print{#connection{display:none}}

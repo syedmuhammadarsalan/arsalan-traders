@@ -89,7 +89,6 @@ def state(c,who):
         for b in s['batches']: b.pop('cost')
         for l in s['lines']: l.pop('cost')
         s['docs']=[r for r in s['docs'] if r['kind'] in ('Sale','Received','Sale return','Opening balance')]
-        s['lines']=[r for r in s['lines'] if r['doc'] in {a['id'] for a in s['docs']}]
         s['parties']=[p for p in s['parties'] if p['kind']=='Customer']
         ids={p['id'] for p in s['parties']}
         s['docs']=[d for d in s['docs'] if d['party'] is None or d['party'] in ids]

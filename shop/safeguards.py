@@ -163,7 +163,18 @@ def dispatch(store,data,token,now,agent=''):
         expiry=min(user['expires'],(user['last_seen'] if action=='status' else now)+user['idle_seconds'])
         if action=='status':
             return {'expires':expiry,'user':name},None
-        return dict(server.state(store,who),cloud=True,expires=expiry,mfa=bool(factor),trustedUntil=user['trust_until'] if trusted else 0,idle=user['idle_seconds']),None
+        return dict(server.state(store,who),cloud=True,pendingScope=digest("pending:"+name),expires=expiry,mfa=bool(factor),trustedUntil=user['trust_until'] if trusted else 0,idle=user['idle_seconds']),None
+    if action=='Resolve':
+        # The same transaction lock serializes this check with any delayed write.
+        request=word(data['request'])
+        check(re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}',request),'Invalid reference')
+        prior=one('select actor,fingerprint,receipt from submissions where request=?',request)
+        if prior:
+            check(prior[0]==name,'Different account')
+            return {'saved':prior[1]!='cancelled','receipt':prior[2]},None
+        q("insert into submissions(request,actor,fingerprint) values(?,?,'cancelled')",(request,name))
+        event(q,name,'Unconfirmed request cancelled',device)
+        return {'saved':False},None
     if action=='Devices':
         devices=rows('select device_id,device,last_seen,expires,trust_until,sid from sessions where username=? and (trust_until>? or (expires>? and last_seen>?-idle_seconds)) order by last_seen desc',name,now,now,now)
         for d in devices:
