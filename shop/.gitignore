@@ -7,3 +7,6 @@ __pycache__/
 /public/
 .vercel/
 .env.*
+
+.netlify/
+node_modules/
