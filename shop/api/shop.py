@@ -112,7 +112,8 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        origin = os.getenv('APP_ORIGIN', '')
+        learning = os.getenv('ARSALAN_LEARNING') == '1'
+        origin = ('https://' + self.headers.get('Host', '')) if learning else os.getenv('APP_ORIGIN', '')
         if (not origin.startswith('https://') or self.headers.get('Origin') != origin
                 or self.headers.get('Content-Type') != 'application/json'):
             return self.reply({'error': 'Check the configured shop address.'}, status=403)
@@ -120,6 +121,12 @@ class handler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', '0'))
             server.check(0 < length < 100000, 'Invalid request size')
             data = json.loads(self.rfile.read(length))
+            if learning:
+                from learning import practice
+                try:
+                    return self.reply(practice(data))
+                except ValueError as exc:
+                    return self.reply({'error': str(exc)}, status=400)
             sid = SimpleCookie(self.headers.get('Cookie', '')).get('__Host-shop')
             result, token = run(data, sid.value if sid else '')
         except (ValueError, TypeError, KeyError, DecimalException, OverflowError):

@@ -28,14 +28,30 @@ function popup(title,html){
  modal.innerHTML='<div class="bar">'+btn('Close','close')+'</div><h2>'+esc(title)+'</h2>'+html;
  modal.showModal();
 }
+const practiceMode=typeof document.documentElement!=='undefined' && document.documentElement.hasAttribute('data-practice');
+const practiceKey='arsalan.practice.v1';
 async function api(data){
+ let history;
+ if(practiceMode){
+  history=JSON.parse(sessionStorage.getItem(practiceKey)||'[]');
+  if(data.action!=='state'){
+   if(history.length>=50)throw Error('50 practice steps completed. Reset practice to continue.');
+   history.push(data);
+  }
+  data={history};
+ }
  if(typeof navigator!=='undefined' && navigator.onLine===false)throw Error('Offline. Nothing sent. Reconnect before saving.');
  let x;
  try{
  const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  x=await r.json();
  }catch{throw Error('Connection lost. Check History and balances before retrying.')}
+ if(!x)throw Error('Unexpected response');
  if(x.error)throw Error(x.error);
+ if(practiceMode){
+  if(!x.practice)throw Error('Practice mode is unavailable');
+  sessionStorage.setItem(practiceKey,JSON.stringify(history));
+ }
  return x;
 }
 async function refresh(){
@@ -45,7 +61,7 @@ async function refresh(){
   const label=S.auth==='setup'?'Create owner account':'Sign in';
   main.innerHTML='<section class="login"><h1>'+label+'</h1>'+form(S.auth,credentials(),label)+'</section>';return;
  }
- const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports','Settings']:[]),'Sign out'];
+ const tabs=['Overview','Inventory','Checkout','Accounts','History',...(S.owner?['Reports',...(practiceMode?[]:['Settings'])]:[]),practiceMode?'Reset practice':'Sign out'];
  $('nav').innerHTML=tabs.map(t=>btn(t,'page',t)).join('');
  render();
 }
@@ -195,6 +211,10 @@ document.onclick=async e=>{
  const b=e.target.closest('[data-a]');if(!b)return;
  const {a,id}=b.dataset;
  try{
+ if(a==='page'&&id==='Reset practice'){
+  if(!confirm('Reset all practice entries in this tab?'))return;
+  sessionStorage.removeItem(practiceKey);location.reload();return;
+ }
  if(a==='accounts'){accountKind=id;page='Accounts';return await refresh()}
  if(a==='page'){accountKind='';if(id==='Sign out')return await submit({action:'logout'});page=id;return await refresh()}
  if(a==='close')return modal.close();

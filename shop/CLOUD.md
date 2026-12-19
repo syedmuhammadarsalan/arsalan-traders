@@ -16,3 +16,9 @@ Import the GitHub repository into a separate Vercel project with root directory 
 Follow the [trial checklist](ROADMAP.md) using mobile data. Sign out after use. A connection is required for each operation. If a response is lost, verify History and balances before resubmitting. Changes appear when reopening a tab in the app. This trial loads all records on refresh and serializes requests per shop. Measure response times as records grow. Login throttling is shared across this single shop.
 
 Before live use, verify provider backups and a restore to a separate database, clear restored sessions, arrange account recovery, review access controls and reconcile all opening records. Windows snapshots do not cover online records.
+
+## Personal learning on Vercel Hobby
+
+For a non-commercial exercise, import this repository with root directory `shop`, framework Other and the environment variable `ARSALAN_LEARNING=1` at build time and runtime. Do not supply DATABASE_URL, the shop's activation code or real records. Keep the production shop separate. Verify the Practice banner and sample stock before testing.
+
+Each request sends the current tab's practice history to the Python function. It replays up to 50 actions in a new in-memory SQLite database, then discards that database. Dates are recalculated on replay. Reset practice clears the tab history. New independent sessions do not share inventory, sign-ins or financial records. This edition cannot run the actual business.
