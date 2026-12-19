@@ -81,16 +81,20 @@ def rows(c,sql,args=()):
 
 def state(c,who):
     s=dict(user=who[0],owner=who[1]=='owner',today=today(),soon=str(dt.date.fromisoformat(today())+dt.timedelta(days=90)))
-    for table in ['products','batches','parties','docs','lines','moves']:
+    for table in ['products','batches','parties','docs','lines','moves','sale_returns']:
         s[table]=rows(c,'select * from '+table+' order by id desc')
     if s["owner"]:
         s["staff"]=rows(c,"select name from users where role='cashier'")
     else:
         for b in s['batches']: b.pop('cost')
         for l in s['lines']: l.pop('cost')
-        s['docs']=[r for r in s['docs'] if r['kind'] in ('Sale','Received')]
+        s['docs']=[r for r in s['docs'] if r['kind'] in ('Sale','Received','Sale return','Opening balance')]
         s['lines']=[r for r in s['lines'] if r['doc'] in {a['id'] for a in s['docs']}]
         s['parties']=[p for p in s['parties'] if p['kind']=='Customer']
+        ids={p['id'] for p in s['parties']}
+        s['docs']=[d for d in s['docs'] if d['party'] is None or d['party'] in ids]
+        visible={d['id'] for d in s['docs']}
+        s['moves']=[m for m in s['moves'] if m['doc'] in visible]
     return s
 
 def save(c,who,d):
@@ -136,16 +140,23 @@ def save(c,who,d):
         n=money(d['amount'])
         check(0<n<=due,'Check outstanding balance')
         doc(action,0,n,i)
-    elif action=='Purchase':
+    elif action=='Opening balance':
+        party=integer(d['party'])
+        check(q('select 1 from parties where id=?',(party,)).fetchone(),'Select an account')
+        check(not q("select 1 from docs where party=? and kind='Opening balance'",(party,)).fetchone(),'Opening balance already recorded')
+        n=money(d['amount'])
+        check(n>0,'Enter a positive balance')
+        doc(action,n,0,party,word(d['note']))
+    elif action in ('Purchase','Opening stock'):
         p=integer(d['product'])
         check(q('select 1 from products where id=? and archived=0',(p,)).fetchone(),'Select active product')
         expiry=dt.date.fromisoformat(d['expiry']).isoformat()
         check(expiry>today(),'Choose a future expiry date')
         n=integer(d['qty'])
         cost=money(d['cost'])
-        paid=money(d['paid'])
+        paid=money(d['paid']) if action=='Purchase' else 0
         check(paid<=cost*n,'Payment exceeds purchase')
-        party=account('Supplier')
+        party=account('Supplier') if action=='Purchase' else None
         ref=doc(action,n*cost,paid,party,word(d['note'],True))
         batch=q('insert into batches(product,lot,expiry,qty,cost,supplier) values(?,?,?,?,?,?)',(p,word(d['lot']),expiry,n,cost,party)).lastrowid
         q('insert into lines(doc,batch,qty,price,cost,label) select ?,?,?,?,?,name||" "||pack from products where id=?',(ref,batch,n,cost,cost,p))
@@ -158,6 +169,7 @@ def save(c,who,d):
         reason=word(d['note'])
         amount=b['cost']*n
         if action=='Supplier return':
+            check(b['supplier'] is not None,'Opening stock has no linked supplier; use Write-off if necessary')
             refund=money(d['refund'])
             due=q('select sum(total-paid) from docs where party=?',(b['supplier'],)).fetchone()[0]
             check(refund<=amount and amount-refund<=due,'Check refund and supplier balance')
@@ -166,6 +178,34 @@ def save(c,who,d):
             ref=doc(action,amount,amount,note=reason)
         q('update batches set qty=qty-? where id=?',(n,i))
         move(i,-n,reason,ref)
+    elif action=='Sale return':
+        line_id=integer(d['line'])
+        l=q("select l.*,d.total,d.party from lines l join docs d on d.id=l.doc where l.id=? and d.kind='Sale'",(line_id,)).fetchone()
+        check(l,'Select an original sale line')
+        n=integer(d['qty'])
+        prior=q('select coalesce(sum(qty),0) from sale_returns where sale_line=?',(line_id,)).fetchone()[0]
+        check(prior+n<=l['qty'],'Return exceeds original quantity')
+        # Allocate the original invoice discount by cumulative gross value, then
+        # allocate that line net amount by cumulative returned quantity.
+        siblings=q('select id,qty,price from lines where doc=? order by id',(l['doc'],)).fetchall()
+        gross=sum(x['qty']*x['price'] for x in siblings)
+        before=sum(x['qty']*x['price'] for x in siblings if x['id']<line_id)
+        line_gross=l['qty']*l['price']
+        net=(l['total']*(before+line_gross)//gross-l['total']*before//gross) if gross else 0
+        amount=net*(prior+n)//l['qty']-net*prior//l['qty']
+        refund=money(d['refund'])
+        due=q('select coalesce(sum(total-paid),0) from docs where party=?',(l['party'],)).fetchone()[0] if l['party'] else 0
+        check(refund<=amount and amount-refund<=due,'Cash refund or credit reduction exceeds available balance')
+        restocked=d.get('restock')=='yes'
+        batch=q('select b.*,p.archived from batches b join products p on p.id=b.product where b.id=?',(l['batch'],)).fetchone()
+        check(not restocked or (batch['expiry']>today() and not batch['archived']),'Expired or archived stock cannot be restocked')
+        ref=doc(action,-amount,-refund,l['party'],word(d['note']))
+        q('insert into sale_returns(doc,sale_line,qty,restocked) values(?,?,?,?)',(ref,line_id,n,int(restocked)))
+        q('insert into lines(doc,batch,qty,price,cost,label) values(?,?,?,?,?,?)',(ref,l['batch'],n,l['price'],l['cost'] if restocked else 0,l['label']))
+        if restocked:
+            q('update batches set qty=qty+? where id=?',(n,l['batch']))
+            move(l['batch'],n,'Customer return',ref)
+        return ref
     elif action=='Sale':
         check(isinstance(d['items'],list) and 0<len(d['items'])<=100,'Add items first')
         total=0

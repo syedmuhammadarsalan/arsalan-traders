@@ -13,6 +13,8 @@ def restore(path):
         check.executescript((s.ROOT/'schema.sql').read_text())
         for table, in check.execute("select name from sqlite_master where type='table'"):
             sql='pragma table_info('+table+')'
+            if table=='sale_returns' and not source.execute(sql).fetchall():
+                continue # v1 snapshot
             if source.execute(sql).fetchall()!=check.execute(sql).fetchall():
                 raise ValueError('Incompatible backup')
         if source.execute('pragma integrity_check').fetchone()[0]!='ok' or source.execute('pragma foreign_key_check').fetchall():
@@ -22,6 +24,7 @@ def restore(path):
         try:
             if exists: s.snapshot(dest,'before-restore-'+str(time.time_ns()))
             source.backup(dest)
+            dest.executescript((s.ROOT/'schema.sql').read_text())
         finally: dest.close()
     finally: source.close()
 

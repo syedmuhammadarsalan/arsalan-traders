@@ -60,6 +60,37 @@ class Shop(unittest.TestCase):
         self.call('Sale',False,items=[item],paid=3000,discount=0)
         self.call('Archive',False,id=1)
         self.call('Expense',False,note='test',amount=-1)
+    def test_opening_stock_and_balances(self):
+        self.call('Opening stock',product=1,expiry='2099-01-01',note='Stock count',cost=300,qty=5,lot='COUNT')
+        self.call('Opening balance',party=2,amount=1234,note='Carried forward')
+        self.call('Opening balance',False,party=2,amount=1234,note='Duplicate')
+        a=self.call('state')
+        self.assertEqual(sum(b['qty'] for b in a['batches']),15)
+        self.assertEqual(sum(d['total']-d['paid'] for d in a['docs'] if d['party']==2),123400)
+        self.assertEqual(sum(d['total']-d['paid'] for d in a['docs'] if d['party']==1),100000)
+        self.call('Supplier return',False,batch=2,qty=1,refund=50,note='Return')
+    def test_discounted_returns(self):
+        # Split a discounted sale into lines and return individual packs.
+        invoice=self.call('Sale',items=[dict(batch=1,qty=2,price=50000),dict(batch=1,qty=1,price=50000)],party=2,paid=1000,discount=100)['receipt']
+        a=self.call('state')
+        lines=sorted([l for l in a['lines'] if l['doc']==invoice],key=lambda l:l['id'])
+        self.call('Sale return',line=lines[0]['id'],qty=1,refund=66.66,note='Customer return',restock='yes')
+        self.call('Sale return',line=lines[0]['id'],qty=1,refund=466.67,note='Customer return',restock='yes')
+        self.call('Sale return',False,line=lines[0]['id'],qty=1,refund=0,note='Over return',restock='yes')
+        self.call('Sale return',line=lines[1]['id'],qty=1,refund=466.67,note='Damaged return',restock='no')
+        a=self.call('state')
+        self.assertEqual(a['batches'][0]['qty'],9)
+        self.assertEqual(sum(d['total'] for d in a['docs'] if d['kind']=='Sale return'),-140000)
+        self.assertEqual(sum(d['paid'] for d in a['docs'] if d['kind']=='Sale return'),-100000)
+        self.assertEqual(sum(d['total']-d['paid'] for d in a['docs'] if d['party']==2),0)
+        self.assertEqual(sum(l['qty']*l['cost'] for l in a['lines'] if any(d['id']==l['doc'] and d['kind']=='Sale return' for d in a['docs'])),60000)
+    def test_legacy_backup(self):
+        import restore
+        with s.connect() as c:
+            c.execute('drop table sale_returns')
+        with s.connect() as c: path=s.HOME/s.snapshot(c,'legacy')
+        restore.restore(path)
+        self.assertEqual(self.call('state')['sale_returns'],[])
     def test_access(self):
         staff=dict(name='cashier',password='temporary-12345')
         self.call('Staff',**staff)
