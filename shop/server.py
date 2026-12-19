@@ -159,7 +159,7 @@ def save(c,who,d):
         party=account('Supplier') if action=='Purchase' else None
         ref=doc(action,n*cost,paid,party,word(d['note'],True))
         batch=q('insert into batches(product,lot,expiry,qty,cost,supplier) values(?,?,?,?,?,?)',(p,word(d['lot']),expiry,n,cost,party)).lastrowid
-        q('insert into lines(doc,batch,qty,price,cost,label) select ?,?,?,?,?,name||" "||pack from products where id=?',(ref,batch,n,cost,cost,p))
+        q('insert into lines(doc,batch,qty,price,cost,label) select ?,?,?,?,?,name||\' \'||pack from products where id=?',(ref,batch,n,cost,cost,p))
         move(batch,n,action,ref)
     elif action in ('Write-off','Supplier return'):
         i=integer(d['batch'])

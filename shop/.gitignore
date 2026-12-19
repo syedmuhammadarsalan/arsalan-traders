@@ -3,3 +3,7 @@ __pycache__/
 *.sqlite*
 *.tmp
 .env
+
+/public/
+.vercel/
+.env.*

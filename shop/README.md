@@ -20,7 +20,7 @@ Close that PowerShell window after the trial. Start.bat in a fresh session uses 
 3. Checkout lists the earliest expiry first. Match the physical lot. Add packs, specify discount and amount received. For credit choose the customer. Walk-in sales require full payment. Stock expiring today or earlier is blocked. Watch lists cover the next 90 days.
 4. Check the receipt and print from the browser. History lets you reopen invoices. Check History before retrying if a connection fails. Accounts records balance payments, with no overpayments.
 5. Supplier returns reduce supplier debt by the cost less the cash refund. Use Write-off for unsellable stock. Archive zero-balance items to preserve history.
-6. Reports use Pakistan dates, in PKR. Operating profit includes credit sales less batch cost, expenses and write-offs. Cash collections are separate. Enter whole packs only. Customer returns are available to the owner under History > View sale > Return item. The refund is based on the original sale price and allocated discount; only sellable, unexpired stock may be restocked. Tax filing and multiple tills are not implemented. Test your receipt printer and confirm balances against your records before live use.
+6. Reports use Pakistan dates, in PKR. Operating profit includes credit sales less batch cost, expenses and write-offs. Cash collections are separate. Enter whole packs only. Customer returns are available to the owner under History > View sale > Return item. The refund is based on the original sale price and allocated discount; only sellable, unexpired stock may be restocked. Tax filing and multiple tills are not implemented. Confirm balances against your records before live use.
 
 ## Backup and recovery
 
@@ -30,7 +30,7 @@ Stop the server. In the shop folder run `py -3 restore.py "D:\path\snapshot.sqli
 
 ## Test and deployment scope
 
-Run `python -m unittest -v` from this directory. Tests use temporary data. The server is loopback-only. Do not expose it to the public internet. A public deployment needs a separate hosting and persistent storage design. The earlier C++ application does not gain these features by running its original executable.
+Run `python -m unittest -v` from this directory. Tests use temporary data. The server is loopback-only. Do not expose it to the public internet. For the separate online test build, see [CLOUD.md](CLOUD.md). The earlier C++ application does not gain these features by running its original executable.
 
 
 ## Updating from version 1

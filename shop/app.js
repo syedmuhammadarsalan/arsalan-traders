@@ -29,8 +29,12 @@ function popup(title,html){
  modal.showModal();
 }
 async function api(data){
+ if(typeof navigator!=='undefined' && navigator.onLine===false)throw Error('Offline. Nothing sent. Reconnect before saving.');
+ let x;
+ try{
  const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
- const x=await r.json();
+ x=await r.json();
+ }catch{throw Error('Connection lost. Check History and balances before retrying.')}
  if(x.error)throw Error(x.error);
  return x;
 }
@@ -58,6 +62,11 @@ function stock(bs){
 function history(ds){
  return table('Ref|Date|Type|Account|Amount|Paid|Staff|',ds.map(d=>[d.id,d.created.slice(0,16).replace('T',' '),d.kind,d.party?party(d.party):'—',rs(d.total),rs(d.paid),esc(d.staff),btn('View','receipt',d.id)]));
 }
+let accountKind='';
+function accounts(query=''){
+ const matches=S.parties.filter(p=>(!accountKind||p.kind===accountKind)&&[p.name,p.phone].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+ $('#accountList').innerHTML=table('Account|Type|Phone|Balance due|',matches.map(p=>[esc(p.name),p.kind,esc(p.phone),rs(due(p.id)),btn('Ledger','ledger',p.id)+(S.owner&&!S.docs.some(d=>d.party===p.id&&d.kind==='Opening balance')?btn('Opening balance','Opening balance',p.id):'')]));
+}
 function render(){
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.id===page));
  let html='<small>'+esc(S.user)+' · '+S.today+'</small><h1>'+page+'</h1>';
@@ -65,7 +74,7 @@ function render(){
  const sales=S.docs.filter(d=>['Sale','Sale return'].includes(d.kind)&&d.created.startsWith(S.today));
  if(page==='Overview'){
   const low=S.products.filter(p=>!p.archived&&sum(active.filter(b=>b.product===p.id),b=>b.qty)<=p.low);
-  html+='<div class="bar quick">'+btn('New sale','page','Checkout')+(S.owner?btn('Add stock','Purchase')+btn('Add product','Product'):'')+btn('Customer payment','Received')+'</div>';
+  html+='<div class="bar quick">'+btn('New sale','page','Checkout')+(S.owner?btn('Add stock','Purchase')+btn('Add product','Product'):'')+btn('Collect Udhaar','Received')+btn('Farmer Udhaar','accounts','Customer')+(S.owner?btn('Suppliers','accounts','Supplier'):'')+'</div>';
   html+=cards([['Today’s net sales',rs(sum(sales,d=>d.total))],['Available packs',sum(active,b=>b.qty)],['Low stock',low.length],...(S.owner?[['Available stock at cost',rs(sum(active,b=>b.qty*b.cost))]]:[])]);
   html+='<h2>Reorder list</h2>'+ (low.map(p=>esc(p.name)+' '+esc(p.pack)).join(', ')||'No low stock')+'<h2>Expiry watch</h2>'+stock(bs.filter(b=>b.expiry<=S.soon))+'<h2>Recent activity</h2>'+history(S.docs.slice(0,8));
  }
@@ -74,13 +83,13 @@ function render(){
  }
  if(page==='Checkout'){
   const total=sum(cart,i=>i.qty*i.price);
-  html+=active.length?'<label>Find product by name or barcode<input id="checkoutSearch" placeholder="Type or scan barcode"></label>'+form('cart',pick('batch','Batch · earliest expiry first',active.map(b=>[b.id,lot(b)+' · '+rs(prod(b).price)]))+field('qty','Packs','number',1),'Add to bill'):'No sellable stock. Receive a batch in Inventory first.';
+  html+=active.length?'<label>Find product by name or barcode<input id="checkoutSearch" placeholder="Enter name or code"></label>'+form('cart',pick('batch','Batch · earliest expiry first',active.map(b=>[b.id,lot(b)+' · '+rs(prod(b).price)]))+field('qty','Packs','number',1),'Add to bill'):'No sellable stock. Receive a batch in Inventory first.';
   html+=table('Item|Qty|Subtotal|',cart.map((i,j)=>[esc(lot(find(S.batches,i.batch))),i.qty,rs(i.price*i.qty),btn('Remove','remove',j)]));
   if(cart.length)html+='<h2>Subtotal '+rs(total)+'</h2>'+form('Sale',pick('party','Customer',[[0,'Walk-in'],...people('Customer')])+field('discount','Discount (Rs)','money',0)+field('paid','Paid now (Rs)','money',total/100),'Complete sale');
  }
  if(page==='Accounts'){
   html+='<div class="bar">'+['Customer','Received',...(S.owner?['Supplier','Paid']:[])].map((a,i)=>btn(['Add customer','Collect payment','Add supplier','Pay supplier'][i],a)).join('')+'</div>';
-  html+=table('Account|Type|Phone|Balance due|',S.parties.map(p=>[esc(p.name),p.kind,esc(p.phone),rs(due(p.id)),btn('Ledger','ledger',p.id)+(S.owner&&!S.docs.some(d=>d.party===p.id&&d.kind==='Opening balance')?btn('Opening balance','Opening balance',p.id):'')]));
+  html+='<div class="bar">'+pick('accountKind','Show', [['','All accounts'],['Customer','Farmer Udhaar'],...(S.owner?[['Supplier','Suppliers']]:[])],accountKind)+'<label>Find account<input id="accountSearch" placeholder="Name or phone"></label></div><div id="accountList"></div>';
  }
  if(page==='History'){
   html+='<div class="bar"><label>Search invoices<input id="historySearch" placeholder="Invoice number, customer, product"></label>'+btn('Export transactions CSV','export','docs')+'</div><div id="historyList">'+history(S.docs)+'</div><h2>Stock movements</h2>'+table('Date|Product|Lot|Change|Reason|Staff',S.moves.map(m=>{
@@ -95,8 +104,13 @@ function render(){
   const exp=sum(docs.filter(d=>['Expense','Write-off'].includes(d.kind)),d=>d.total);
   html+=form('range',field('from','From','date',from)+field('to','Through','date',to),'Apply')+'<h2>Trading results</h2>'+cards([['Net sales incl. credit',rs(rev)],['Cost of goods sold',rs(cost)],['Expenses & write-offs',rs(exp)],['Operating profit',rs(rev-cost-exp)]])+'<div class="bar quick">'+btn('Record expense','Expense')+btn('Export report CSV','export','report')+'</div>'+history(docs);
  }
- if(page==='Settings')html+='<section><h2>Staff</h2>'+btn('Create cashier','Staff')+btn('Reset cashier password','Reset')+'<p>'+S.staff.map(x=>esc(x.name)).join(', ')+'</p>'+'<h2>Database backups</h2><p>A snapshot is saved on first authenticated use each day. Keep another copy on a separate drive.</p>'+btn('Back up now','Backup')+'</section>';
+ if(page==='Settings')html+='<section><h2>Staff</h2>'+btn('Create cashier','Staff')+btn('Reset cashier password','Reset')+'<p>'+S.staff.map(x=>esc(x.name)).join(', ')+'</p>'+(S.cloud?'<p>Manage online backups through your database provider.</p>':'<h2>Database backups</h2><p>A snapshot is saved on first authenticated use each day. Keep another copy on a separate drive.</p>'+btn('Back up now','Backup'))+'</section>';
  main.innerHTML=html;
+ if(page==='Accounts'){
+  accounts();
+  $('#accountSearch').oninput=e=>accounts(e.target.value);
+  $('[name=accountKind]').onchange=e=>{accountKind=e.target.value;accounts($('#accountSearch').value)};
+ }
  if(page==='Inventory'){inventory();$('#search').oninput=e=>inventory(e.target.value)}
  if(page==='Checkout'&&$('#checkoutSearch')){
   $('#checkoutSearch').oninput=e=>{
@@ -181,7 +195,8 @@ document.onclick=async e=>{
  const b=e.target.closest('[data-a]');if(!b)return;
  const {a,id}=b.dataset;
  try{
- if(a==='page'){if(id==='Sign out')return await submit({action:'logout'});page=id;return await refresh()}
+ if(a==='accounts'){accountKind=id;page='Accounts';return await refresh()}
+ if(a==='page'){accountKind='';if(id==='Sign out')return await submit({action:'logout'});page=id;return await refresh()}
  if(a==='close')return modal.close();
  if(a==='print')return window.print();
  if(a==='receipt')return receipt(id);
